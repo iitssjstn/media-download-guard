@@ -2,41 +2,77 @@ name: Test and build image
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, feat/dashboard-preview]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: python3 -m unittest -v
-      - run: |
-          cp .env.example .env
-          docker compose config --quiet
+      - run: docker compose config --quiet
       - run: docker build --tag guard-ci .
-      - run: docker run --rm --entrypoint python guard-ci -c "import guard; assert guard.executable('test.exe')"
-
+      - name: Smoke-test the Docker entrypoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'docker rm -f guard-ci-smoke >/dev/null 2>&1 || true; docker volume rm guard-ci-data >/dev/null 2>&1 || true' EXIT
+          docker volume create guard-ci-data
+          docker run -d --name guard-ci-smoke --read-only --cap-drop ALL --security-opt no-new-privileges -v guard-ci-data:/data -e GUARD_DASHBOARD_ORIGIN=https://guard.example.test -p 127.0.0.1:16777:6777 -p 127.0.0.1:16768:6768 guard-ci
+          for i in {1..20}; do
+            status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 -H 'Host: guard.example.test' http://127.0.0.1:16777/api/setup || true)
+            if [ "$status" = 401 ]; then break; fi
+            sleep 1
+          done
+          test "$status" = 401
+          token=$(docker exec guard-ci-smoke cat /data/admin-token)
+          test -n "$token"
+          curl -fsS --max-time 5 -u "admin:$token" -H 'Host: guard.example.test' http://127.0.0.1:16777/api/setup | python3 -c 'import json,sys; assert json.load(sys.stdin)["mode"] == "gateway"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'Origin: https://guard.example.test' http://127.0.0.1:16768/api/v2/app/version)" = 403
+      - name: Save the exact tested image
+        if: github.event_name == 'push'
+        run: docker save guard-ci -o guard-ci.tar
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: guard-ci-image
+          path: guard-ci.tar
+          if-no-files-found: error
+          retention-days: 1
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/dashboard-preview')
     needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: guard-ci-image
       - name: Log in to GHCR
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Build and publish
+      - name: Publish the tested image
+        shell: bash
         run: |
+          set -euo pipefail
+          docker load -i guard-ci.tar
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker build --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
-            -t "$image:latest" -t "$image:sha-$GITHUB_SHA" .
-          docker push "$image:sha-$GITHUB_SHA"
-          docker push "$image:latest"
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            tag="sha-$GITHUB_SHA"
+          else
+            tag="preview-$GITHUB_SHA"
+          fi
+          docker tag guard-ci "$image:$tag"
+          docker push "$image:$tag"
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            docker tag guard-ci "$image:latest"
+            docker push "$image:latest"
+          fi
+          printf 'Image: \x60%s\x60\n' "$image:$tag" >> "$GITHUB_STEP_SUMMARY"
