@@ -4,6 +4,7 @@ import json
 import re
 import secrets
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from email.parser import BytesParser
@@ -16,6 +17,37 @@ PREFIX = "mdg-hold-"
 SAFE_FIELDS = {"urls", "torrents", "category", "savepath", "autoTMM", "ratioLimit",
                "seedingTimeLimit", "inactiveSeedingTimeLimit", "dlLimit", "upLimit"}
 ARCHIVE = re.compile(r"\.(?:zip|rar|7z|tar|gz|bz2|xz|r\d\d|z\d\d)(?:[\s.]|$)", re.I)
+
+# Always blocked, whatever the list says: .exe (guard.executable) and archives (ARCHIVE).
+DEFAULT_EXTENSIONS = ("apk", "bat", "cmd", "com", "cpl", "dmg", "hta", "jar", "js", "jse", "lnk", "msi",
+                      "pif", "pkg", "ps1", "reg", "scr", "sh", "vbe", "vbs", "wsf", "wsh")
+EXTENSION = re.compile(r"[a-z0-9]{1,15}\Z")
+
+
+def clean_extensions(values):
+    if not isinstance(values, list) or len(values) > 200 or any(not isinstance(v, str) for v in values):
+        raise ValueError("Invalid file type list")
+    cleaned = {value.strip().lower().removeprefix("*").removeprefix(".") for value in values}
+    if any(not EXTENSION.fullmatch(value) for value in cleaned):
+        raise ValueError("Invalid file type")
+    return sorted(cleaned)
+
+
+def load_extensions(path):
+    """A damaged file raises an error, so jobs stay held instead of being approved."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return list(DEFAULT_EXTENSIONS)
+    rules = json.loads(text)
+    return clean_extensions(rules.get("blocked_extensions") if isinstance(rules, dict) else None)
+
+
+def blocked_type(name, extensions):
+    """Only the real extension counts: www.site.com.mkv is a video, not a .com program."""
+    base = unicodedata.normalize("NFKC", name).replace("\\", "/").rstrip(" ./").rsplit("/", 1)[-1]
+    stem, dot, extension = base.rpartition(".")
+    return bool(dot) and extension.strip().lower() in extensions
 
 
 def stage(body, content_type, category_map=CATEGORIES):
@@ -68,7 +100,7 @@ def stage(body, content_type, category_map=CATEGORIES):
         "multipart/form-data; boundary=" + boundary.decode()
 
 
-def decision(item, files):
+def decision(item, files, extensions=()):
     """Never release an unverified, previously started, or opaque archive job."""
     status = verdict(files)
     if item.get("state") != "stoppedDL" or item.get("progress") != 0 or item.get("completed") != 0:
@@ -79,6 +111,9 @@ def decision(item, files):
     bad = [name for name in names if executable(name)]
     if bad:
         return "blocked-exe", bad
+    unwanted = [name for name in names if blocked_type(name, extensions)]
+    if unwanted:
+        return "blocked-type", unwanted
     opaque = [name for name in names if ARCHIVE.search(name)]
     if opaque:
         return "blocked-archive", opaque
@@ -130,13 +165,13 @@ def blocklist(config, records):
         arr_request(config, f"queue/{queue_id}?removeFromClient=false&blocklist=true&skipRedownload=true", "DELETE")
 
 
-def inspect_held(client, item):
+def inspect_held(client, item, extensions=()):
     torrent_hash = item.get("hash", "")
     if not isinstance(torrent_hash, str) or not HASH.fullmatch(torrent_hash):
         raise ValueError("Invalid torrent ID")
     if item.get("state") != "stoppedDL":
         return "waiting-for-metadata-stop", []
-    return decision(item, client.get("torrents/files", {"hash": torrent_hash}))
+    return decision(item, client.get("torrents/files", {"hash": torrent_hash}), extensions)
 
 
 def append_event(log, item, outcome, matches=()):

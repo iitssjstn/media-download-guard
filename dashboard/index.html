@@ -9,7 +9,7 @@
 h1,h2,h3,p{margin:0 0 .65rem}h1{font-size:clamp(1.7rem,5vw,2.7rem)}
 section,article{border:1px solid #293849;background:#141e29;border-radius:12px;padding:1rem}
 section{margin:1rem 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.75rem}
-label{display:block;font-size:.9rem;margin-top:.7rem}input,button{width:100%;margin-top:.25rem;padding:.6rem;border-radius:7px;border:1px solid #3c5267;background:#0d131b;color:inherit;font:inherit}
+label{display:block;font-size:.9rem;margin-top:.7rem}input,textarea,button{width:100%;margin-top:.25rem;padding:.6rem;border-radius:7px;border:1px solid #3c5267;background:#0d131b;color:inherit;font:inherit}
 small,.muted{color:#a7bacd}.pill{display:inline-block;background:#21392f;color:#c1f3ce;padding:.2rem .6rem;border-radius:1rem}
 ol{display:flex;flex-wrap:wrap;gap:.45rem 1.6rem;padding-left:1.6rem}fieldset{border:0;padding:0;margin:0;min-width:0}button:disabled{opacity:.65}#logout{width:auto;padding:.4rem .9rem}
 </style>
@@ -23,7 +23,7 @@ ol{display:flex;flex-wrap:wrap;gap:.45rem 1.6rem;padding-left:1.6rem}fieldset{bo
   <section aria-labelledby="flow">
     <h2 id="flow">Download flow</h2>
     <ol><li>Sonarr or Radarr requests a release</li><li>Guard checks the file list</li><li>Allow or hold the entire release</li></ol>
-    <p class="muted">A release submitted through the gateway is held if its file list contains an .exe, even alongside a video. Direct qBittorrent submissions are audited, not blocked.</p>
+    <p class="muted">A release submitted through the gateway is held if its file list contains an .exe, an archive or another blocked file type, even alongside a video. Direct qBittorrent submissions are audited, not blocked.</p>
   </section>
   <section aria-labelledby="connections">
     <h2 id="connections">Connections</h2>
@@ -46,6 +46,15 @@ ol{display:flex;flex-wrap:wrap;gap:.45rem 1.6rem;padding-left:1.6rem}fieldset{bo
         <button type="button" data-action="test">Test connection</button><button type="button" data-action="save">Test and save</button><small role="status" class="result"></small>
       </fieldset></article>
     </div>
+  </section>
+  <section aria-labelledby="rules">
+    <h2 id="rules">Blocked file types</h2>
+    <p class="muted">A release with one of these file types is blocked as a whole. Add or remove types yourself, separated by spaces or commas. <strong>.exe</strong> and archives are always blocked.</p>
+    <form id="rules-form"><fieldset disabled>
+      <label>File types<textarea name="types" rows="3" spellcheck="false" autocapitalize="none"></textarea></label>
+      <div class="grid"><button>Save file types</button><button type="button" id="rules-defaults">Restore defaults</button></div>
+      <small role="status" id="rules-status"></small>
+    </fieldset></form>
   </section>
   <section aria-labelledby="decisions">
     <h2 id="decisions">Decision log</h2>
@@ -104,6 +113,43 @@ for (const group of groups) for (const button of group.querySelectorAll('button[
   });
 }
 initialize();
+const rulesForm = document.getElementById('rules-form');
+const rulesFields = rulesForm.querySelector('fieldset');
+const rulesStatus = document.getElementById('rules-status');
+const showTypes = types => { rulesForm.types.value = types.map(type => '.' + type).join(' '); };
+let defaultTypes = [];
+async function loadRules() {
+  try {
+    const response = await fetch('/api/rules', {cache: 'no-store'});
+    if (!response.ok) throw new Error();
+    const rules = await response.json();
+    defaultTypes = rules.defaults;
+    showTypes(rules.blocked_extensions);
+    rulesFields.disabled = false;
+  } catch { rulesStatus.textContent = 'Could not load the file types.'; }
+}
+document.getElementById('rules-defaults').addEventListener('click', () => {
+  showTypes(defaultTypes);
+  rulesStatus.textContent = 'Defaults filled in. Save to apply them.';
+});
+rulesForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const types = rulesForm.types.value.split(/[\s,;]+/).filter(Boolean);
+  rulesFields.disabled = true;
+  try {
+    const response = await fetch('/api/rules/save', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({blocked_extensions: types}), cache: 'no-store'
+    });
+    if (response.status === 401) return location.reload();
+    const reply = await response.json();
+    if (response.ok) showTypes(reply.blocked_extensions);
+    rulesStatus.textContent = response.ok ? 'Saved. This applies to new downloads.'
+      : response.status === 400 ? 'Not saved. Use only types such as .msi or .bat, with letters and numbers.' : reply.error;
+  } catch { rulesStatus.textContent = 'Not saved. Could not reach the dashboard.'; }
+  finally { rulesFields.disabled = false; }
+});
+loadRules();
 const logStatus = document.getElementById('log-status');
 const entries = document.getElementById('audit-entries');
 let lastLog = '';
@@ -123,7 +169,9 @@ async function refreshLog() {
       const heading = document.createElement('strong');
       const labels = {
         'would-reject-exe': 'Would block (audit only)',
+        'would-reject-type': 'Would block (audit only)',
         'blocked-exe': 'Blocked (EXE)',
+        'blocked-type': 'Blocked (file type)',
         'blocked-archive': 'Blocked (archive)',
         'approved': 'Approved',
         'waiting-for-metadata-stop': 'Waiting for verified metadata'

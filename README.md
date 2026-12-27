@@ -1,6 +1,6 @@
 # Media Download Guard
 
-A small gateway between Sonarr/Radarr and qBittorrent. It adds each torrent in a stopped state, checks the file list and only then starts it. A release that contains an `.exe` or an archive is held as a whole, even alongside a video, and is then blocklisted in Sonarr/Radarr, followed by at most one new search per item per 24 hours.
+A small gateway between Sonarr/Radarr and qBittorrent. It adds each torrent in a stopped state, checks the file list and only then starts it. A release that contains an `.exe`, an archive or another blocked file type is held as a whole, even alongside a video, and is then blocklisted in Sonarr/Radarr, followed by at most one new search per item per 24 hours.
 
 > **Early version.** It has not been tested against a real qBittorrent yet. Try it with a harmless test torrent first.
 
@@ -45,6 +45,10 @@ Point an HTTPS reverse proxy, such as Nginx Proxy Manager, at `http://media-down
 
 Do not publish port 6768. Sonarr and Radarr reach the gateway over the Docker network.
 
+## Choose what is blocked
+
+`.exe` files and archives are always blocked. Under **Blocked file types** in the dashboard you can add or remove other types. The default list contains common script and installer types such as `.msi`, `.bat`, `.scr` and `.lnk`. Disc images (`.iso`, `.img`) are not on it, because some movie releases use them; add them if you never want those.
+
 ## Forgot the password
 
 Remove the account and restart. You can then choose a new username and password; your connections are kept.
@@ -59,7 +63,6 @@ docker compose restart media-download-guard
 
 ## Known limits
 
-- Only `.exe` files and archives are held. Files such as `.msi`, `.bat` and `.scr` are still approved.
 - It checks file names, not contents, so a disguised file is not detected.
 - Torrents added to qBittorrent directly are only logged, not held.
 - Sonarr and Radarr cannot remove torrents or change categories through the gateway.
