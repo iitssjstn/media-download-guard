@@ -3,7 +3,7 @@ from collections import deque
 from datetime import datetime, timezone
 from threading import Lock, Thread
 import time
-import base64
+import hashlib
 import hmac
 import json
 import os
@@ -11,6 +11,7 @@ import secrets
 import tempfile
 import urllib.parse
 import urllib.request
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -18,9 +19,13 @@ from guard import Client, HASH, NoRedirect, executable, verdict
 
 SERVICES = {"qbittorrent", "sonarr", "radarr"}
 PAGE = Path(__file__).with_name("dashboard") / "index.html"
+LOGIN_PAGE = PAGE.with_name("login.html")
 DATA = Path(os.environ.get("GUARD_DATA_DIR", "./guard-data"))
 PORT = int(os.environ.get("GUARD_DASHBOARD_PORT", "6767"))
 MAX_INPUT = 8192
+SETUP_SECONDS = 15 * 60
+SESSION_SECONDS = 7 * 24 * 3600
+MIN_PASSWORD = 10
 
 
 def private_write(path, data):
@@ -32,6 +37,41 @@ def private_write(path, data):
     finally:
         if os.path.exists(temp):
             os.unlink(temp)
+
+
+def password_hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1).hex()
+
+
+def new_account(username, password):
+    salt = secrets.token_bytes(16)
+    return {"username": username, "salt": salt.hex(), "hash": password_hash(password, salt)}
+
+
+def account_matches(account, username, password):
+    # Always hash, so the response time does not reveal whether the username exists.
+    digest = password_hash(password, bytes.fromhex(account["salt"]))
+    return (hmac.compare_digest(digest, account["hash"])
+            & hmac.compare_digest(username.encode(), account["username"].encode()))
+
+
+def credentials(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid account details")
+    username, password = payload.get("username"), payload.get("password")
+    if (not isinstance(username, str) or not isinstance(password, str)
+            or not 0 < len(username.strip()) <= 64 or not 0 < len(password) <= 256):
+        raise ValueError("Invalid account details")
+    return username.strip(), password
+
+
+def prepare_accounts(server):
+    path = DATA / "account.json"
+    # A damaged file must stop the start: ignoring it would reopen the setup to anyone.
+    server.account = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    server.sessions = {}
+    server.account_lock, server.login_lock = Lock(), Lock()
+    server.setup_until = time.monotonic() + SETUP_SECONDS
 
 
 def normalized(payload):
@@ -148,21 +188,76 @@ class Dashboard(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin", "").lower()
         return bool(host) and origin in {f"https://{host}", f"http://{host}"}
 
-    def authorized(self):
-        username_password = ("admin:" + self.server.token).encode()
-        expected = b"Basic " + base64.b64encode(username_password)
-        provided = self.headers.get("Authorization", "").encode("utf-8")
-        if not hmac.compare_digest(provided, expected):
-            self.reply(401, {"error": "Login required"}, extra={
-                "WWW-Authenticate": 'Basic realm="Local Media Download Guard", charset="UTF-8"'})
-            return False
-        return True
+    def session_token(self):
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get("mdg_session")
+        except CookieError:
+            return ""
+        return cookie.value if cookie else ""
+
+    def logged_in(self):
+        with self.server.account_lock:
+            return self.server.sessions.get(self.session_token(), 0) > time.time()
+
+    def start_session(self):
+        token, now = secrets.token_urlsafe(32), time.time()
+        with self.server.account_lock:
+            sessions = {key: expiry for key, expiry in self.server.sessions.items() if expiry > now}
+            if len(sessions) >= 128:
+                sessions.pop(next(iter(sessions)))
+            sessions[token] = now + SESSION_SECONDS
+            self.server.sessions = sessions
+        self.reply(200, {"ok": True}, extra={"Set-Cookie": self.cookie(token, SESSION_SECONDS)})
+
+    def cookie(self, value, age):
+        secure = "; Secure" if self.headers.get("Origin", "").lower().startswith("https://") else ""
+        return f"mdg_session={value}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict{secure}"
+
+    def account_state(self):
+        if self.server.account is not None:
+            return "login"
+        return "setup" if time.monotonic() < self.server.setup_until else "expired"
+
+    def create_account(self, username, password):
+        if len(password) < MIN_PASSWORD:
+            return self.reply(400, {"error": f"Use a password of at least {MIN_PASSWORD} characters."})
+        with self.server.account_lock:
+            state = self.account_state()
+            if state == "setup":
+                account = new_account(username, password)
+                try:
+                    private_write(DATA / "account.json", json.dumps(account))
+                except OSError:
+                    return self.reply(500, {"error": "Could not save the account."})
+                self.server.account = account
+        if state != "setup":
+            return self.reply(409, {"error": "Setup is no longer available. Reload the page."})
+        (DATA / "admin-token").unlink(missing_ok=True)  # Left over from older versions.
+        self.start_session()
+
+    def log_in(self, username, password):
+        # One attempt at a time, with a pause after a wrong one, slows down guessing.
+        if not self.server.login_lock.acquire(timeout=5):
+            return self.reply(429, {"error": "Too many login attempts. Try again shortly."})
+        try:
+            account = self.server.account
+            valid = account is not None and account_matches(account, username, password)
+            if not valid:
+                time.sleep(1)
+        finally:
+            self.server.login_lock.release()
+        if not valid:
+            return self.reply(401, {"error": "Wrong username or password."})
+        self.start_session()
 
     def do_GET(self):
-        if not self.authorized():
-            return
         if self.path == "/":
-            return self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            page = PAGE if self.logged_in() else LOGIN_PAGE
+            return self.reply(200, page.read_bytes(), "text/html; charset=utf-8")
+        if self.path == "/api/account":
+            return self.reply(200, {"state": self.account_state(), "min_password": MIN_PASSWORD})
+        if not self.logged_in():
+            return self.reply(401, {"error": "Login required"})
         if self.path == "/api/setup":
             return self.reply(200, {"configured": sorted(self.server.config), "mode": "gateway"})
         if self.path == "/api/log":
@@ -179,21 +274,34 @@ class Dashboard(BaseHTTPRequestHandler):
         self.reply(404, {"error": "Not found"})
 
     def do_POST(self):
-        if not self.authorized():
-            return
-        if self.path not in {"/api/setup/test", "/api/setup/save"}:
+        account_paths = {"/api/account/setup", "/api/account/login", "/api/account/logout"}
+        if self.path not in account_paths | {"/api/setup/test", "/api/setup/save"}:
             return self.reply(404, {"error": "Not found"})
         if not self.same_origin():
             return self.reply(403, {"error": "Requests must come from the dashboard"})
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"error": "Use JSON"})
+        if self.path not in account_paths and not self.logged_in():
+            return self.reply(401, {"error": "Login required"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= MAX_INPUT:
                 raise ValueError("Invalid request size")
-            service, config = normalized(json.loads(self.rfile.read(size)))
+            payload = json.loads(self.rfile.read(size))
+            if self.path == "/api/account/logout":
+                with self.server.account_lock:
+                    self.server.sessions.pop(self.session_token(), None)
+                return self.reply(200, {"ok": True}, extra={"Set-Cookie": self.cookie("", 0)})
+            if self.path in account_paths:
+                username, password = credentials(payload)
+            else:
+                service, config = normalized(payload)
         except (OSError, ValueError, TypeError):
-            return self.reply(400, {"error": "Invalid connection details"})
+            return self.reply(400, {"error": "Invalid details"})
+        if self.path == "/api/account/setup":
+            return self.create_account(username, password)
+        if self.path == "/api/account/login":
+            return self.log_in(username, password)
         try:
             check_connection(service, config)
         except (OSError, ValueError):
@@ -211,13 +319,10 @@ class Dashboard(BaseHTTPRequestHandler):
 
 def main():
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
-    token_path = DATA / "admin-token"
-    if not token_path.is_file():
-        private_write(token_path, secrets.token_urlsafe(32))
     config_path = DATA / "connections.json"
     address = os.environ.get("GUARD_DASHBOARD_BIND", "127.0.0.1")
     with ThreadingHTTPServer((address, PORT), Dashboard) as server:
-        server.token = token_path.read_text(encoding="utf-8").strip()
+        prepare_accounts(server)
         server.config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
         print(f"Dashboard listening on port {PORT}; credentials are not logged.", flush=True)
         log_path = DATA / "audit-log.json"

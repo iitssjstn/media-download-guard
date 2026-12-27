@@ -1,5 +1,4 @@
 """End-to-end checks over real sockets against a stand-in for qBittorrent's Web API."""
-import base64
 import http.cookiejar
 import json
 import os
@@ -129,11 +128,15 @@ class DashboardHttpTest(HttpCase):
     def setUp(self):
         super().setUp()
         self.dashboard = self.serve(dashboard_server.Dashboard)
-        self.dashboard.token, self.dashboard.config = "fixture-token", {}
+        self.dashboard.config = {}
+        patcher = patch.object(dashboard_server, "DATA", self.data)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        dashboard_server.prepare_accounts(self.dashboard)
 
     def test_page_accepts_the_mode_the_server_reports(self):
-        login = {"Host": f"localhost:{dashboard_server.PORT}",
-                 "Authorization": "Basic " + base64.b64encode(b"admin:fixture-token").decode()}
+        self.dashboard.sessions["fixture"] = time.time() + 60
+        login = {"Cookie": "mdg_session=fixture"}
         mode = json.loads(self.call(self.dashboard, "/api/setup", headers=login)[1])["mode"]
         page = self.call(self.dashboard, "/", headers=login)[1].decode()
         self.assertEqual(re.findall(r"settings\.mode !== '([^']+)'", page), [mode])
@@ -166,7 +169,7 @@ class IdleClientTest(HttpCase):
         self.check("gateway.py", "GUARD_GATE_PORT", "/api/v2/app/version", 503)  # Not configured yet.
 
     def test_dashboard(self):
-        self.check("dashboard_server.py", "GUARD_DASHBOARD_PORT", "/", 401)
+        self.check("dashboard_server.py", "GUARD_DASHBOARD_PORT", "/", 200)
 
 
 if __name__ == "__main__":

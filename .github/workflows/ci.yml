@@ -29,9 +29,10 @@ jobs:
             sleep 1
           done
           test "$status" = 401
-          token=$(docker exec guard-ci-smoke cat /data/admin-token)
-          test -n "$token"
-          curl -fsS --max-time 5 -u "admin:$token" -H 'Host: guard.example.test' http://127.0.0.1:16777/api/setup | python3 -c 'import json,sys; assert json.load(sys.stdin)["mode"] == "gateway"'
+          curl -fsS --max-time 5 -H 'Host: guard.example.test' http://127.0.0.1:16777/ | grep -q 'id="account-form"'
+          cookie=$(curl -fsS --max-time 5 -o /dev/null -D - -H 'Host: guard.example.test' -H 'Origin: http://guard.example.test' -H 'Content-Type: application/json' -d '{"username":"ci","password":"fixture-password"}' http://127.0.0.1:16777/api/account/setup | tr -d '\r' | sed -n 's/^Set-Cookie: \([^;]*\).*/\1/p')
+          test -n "$cookie"
+          curl -fsS --max-time 5 -H "Cookie: $cookie" -H 'Host: guard.example.test' http://127.0.0.1:16777/api/setup | python3 -c 'import json,sys; assert json.load(sys.stdin)["mode"] == "gateway"'
           test "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'Origin: https://guard.example.test' http://127.0.0.1:16768/api/v2/app/version)" = 403
       - name: Save the exact tested image
         if: github.event_name == 'push'
