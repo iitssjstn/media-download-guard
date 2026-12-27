@@ -1,0 +1,6 @@
+FROM python:3.12-alpine
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY --chown=65532:65532 guard.py .
+USER 65532:65532
+ENTRYPOINT ["python", "/app/guard.py"]
