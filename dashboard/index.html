@@ -48,7 +48,8 @@ ol{display:flex;flex-wrap:wrap;gap:.45rem 1.6rem;padding-left:1.6rem}fieldset{bo
   </section>
   <section aria-labelledby="decisions">
     <h2 id="decisions">Decision log</h2>
-    <p>No live events connected.</p>
+    <p id="log-status" role="status">Checking audit status…</p>
+    <ul id="audit-entries"></ul>
     <p class="muted">Audit results will say “Would block”. “Blocked” is reserved for a confirmed stop.</p>
   </section>
 </main>
@@ -96,5 +97,37 @@ for (const group of groups) for (const button of group.querySelectorAll('button[
   });
 }
 initialize();
+const logStatus = document.getElementById('log-status');
+const entries = document.getElementById('audit-entries');
+let lastLog = '';
+async function refreshLog() {
+  try {
+    const response = await fetch('/api/log', {cache: 'no-store'});
+    if (!response.ok) throw new Error();
+    const {status, events} = await response.json();
+    if (!Array.isArray(events)) throw new Error();
+    logStatus.textContent = events.length ? 'qBittorrent: ' + status : 'No decisions yet. qBittorrent: ' + status;
+    const snapshot = JSON.stringify(events);
+    if (snapshot === lastLog) return;
+    lastLog = snapshot;
+    const rows = events.map(event => {
+      const item = document.createElement('li');
+      const heading = document.createElement('strong');
+      heading.textContent = event.outcome === 'would-reject-exe' ? 'Would block (EXE)' : 'Checked';
+      const detail = document.createElement('p');
+      detail.textContent = [new Date(event.time).toLocaleString(), event.category, event.name].join(' · ');
+      item.append(heading, detail);
+      if (event.matches?.length) {
+        const files = document.createElement('small');
+        files.textContent = event.matches.join(', ');
+        item.append(files);
+      }
+      return item;
+    });
+    entries.replaceChildren(...rows);
+  } catch { logStatus.textContent = 'Local audit log not available.'; }
+  finally { setTimeout(refreshLog, 15000); }
+}
+refreshLog();
 </script>
 </html>
