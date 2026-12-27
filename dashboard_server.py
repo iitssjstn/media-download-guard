@@ -140,10 +140,18 @@ class Dashboard(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def dashboard_origin(self):
+        host = self.headers.get("Host", "").lower()
+        origin = os.environ.get("GUARD_DASHBOARD_ORIGIN", "").strip().lower()
+        if origin and origin == f"https://{host}" and host:
+            return origin
+        if host in {f"localhost:{PORT}", f"127.0.0.1:{PORT}"}:
+            return f"http://{host}"
+        return None
+
     def authorized(self):
-        host = self.headers.get("Host")
-        if host not in {f"localhost:{PORT}", f"127.0.0.1:{PORT}"}:
-            self.reply(403, {"error": "Use the local dashboard URL"})
+        if not self.dashboard_origin():
+            self.reply(403, {"error": "Use the configured dashboard URL"})
             return False
         username_password = ("admin:" + self.server.token).encode()
         expected = b"Basic " + base64.b64encode(username_password)
@@ -172,7 +180,7 @@ class Dashboard(BaseHTTPRequestHandler):
             return
         if self.path not in {"/api/setup/test", "/api/setup/save"}:
             return self.reply(404, {"error": "Not found"})
-        if self.headers.get("Origin") != "http://" + self.headers["Host"]:
+        if self.headers.get("Origin") != self.dashboard_origin():
             return self.reply(403, {"error": "Requests must come from the dashboard"})
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"error": "Use JSON"})
