@@ -168,11 +168,18 @@ class Dashboard(BaseHTTPRequestHandler):
         if self.path == "/":
             return self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         if self.path == "/api/setup":
-            return self.reply(200, {"configured": sorted(self.server.config), "mode": "audit"})
+            return self.reply(200, {"configured": sorted(self.server.config), "mode": "gateway"})
         if self.path == "/api/log":
             with self.server.log_lock:
-                return self.reply(200, {"status": self.server.audit_status,
-                                        "events": list(self.server.audit_log)})
+                events = list(self.server.audit_log)
+            try:
+                gate_events = json.loads((DATA / "gateway-log.json").read_text(encoding="utf-8"))
+                if isinstance(gate_events, list):
+                    events.extend(event for event in gate_events if isinstance(event, dict))
+            except (OSError, ValueError):
+                pass
+            events.sort(key=lambda event: str(event.get("time", ""))[:19], reverse=True)
+            return self.reply(200, {"status": self.server.audit_status, "events": events[:100]})
         self.reply(404, {"error": "Not found"})
 
     def do_POST(self):
