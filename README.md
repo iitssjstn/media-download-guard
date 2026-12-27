@@ -1,19 +1,66 @@
 # Media Download Guard
 
-First milestone: a **read-only audit**, not yet a proxy or malware blocker. It checks qBittorrent file-list metadata for new torrents in the configured Sonarr and Radarr categories. One executable-looking name flags the whole torrent, even alongside a video. It never writes to the downloader or the *arr apps, touches payloads, publishes a web port, or runs a scanner. The log does not include credentials or file names.
+A small gateway between Sonarr/Radarr and qBittorrent. It adds each torrent in a stopped state, checks the file list and only then starts it. A release that contains an `.exe` or an archive is held as a whole, even alongside a video, and is then blocklisted in Sonarr/Radarr, followed by at most one new search per item per 24 hours.
 
-## Run the audit after an image is published
+> **Early version.** It has not been tested against a real qBittorrent yet. Try it with a harmless test torrent first.
 
-1. Copy `.env.example` to `.env`. Use your qBittorrent Web UI credentials and the actual Docker network name. Keep the environment file private. Use a trusted internal network or HTTPS.
-2. Run `docker compose pull && docker compose up -d`.
-3. Inspect `docker compose logs -f` while adding a benign fixture torrent. Use a harmless text file with an `.EXE` name, not a real executable. Only torrents added after the audit starts count.
+## Requirements
 
-GitHub Actions tests and builds on PRs. Merges to main publish a prebuilt Linux amd64 image to GHCR; the package owner may need to set the package visibility to public after the first publish.
+- Docker with Docker Compose, on Linux amd64
+- qBittorrent 5.3.0 or newer
+- The category `tv-sonarr` in Sonarr and `radarr` in Radarr. These names are currently fixed.
 
-## Planned enforcement
+## Install
 
-Place a small service between Sonarr/Radarr and qBittorrent. The guard must arrange a metadata-only stop **before any payload starts**, then allow the clean job or hold and reject the entire contaminated release. Match it to the originating *arr queue by download ID, blocklist it and request at most one replacement search per item within a guarded retry window. Test both a .torrent and a magnet path before deployment, including metadata timeouts, duplicate hashes, and restart recovery. Do not rely on an after-download hook or assume a filename check detects disguised binaries or files inside archives.
+1. Put `compose.yaml` in its own folder.
+2. Connect the guard to the Docker network of your media apps. Without this it cannot find them by name. Create `compose.override.yaml` next to `compose.yaml` and replace `your-network` with the name shown by `docker network ls`:
+
+   ```yaml
+   services:
+     media-download-guard:
+       networks:
+         - apps
+
+   networks:
+     apps:
+       external: true
+       name: your-network
+   ```
+
+   Docker Compose loads this file automatically. The network must already exist, and qBittorrent, Sonarr and Radarr must be on it.
+   Do you keep all your media apps in one Compose file? Then add the service and its volume from `compose.yaml` to that file instead, on the same network as the other apps.
+3. Start the guard:
+
+   ```bash
+   docker compose up -d
+   ```
+
+4. Show the dashboard password:
+
+   ```bash
+   docker compose exec media-download-guard cat /data/admin-token
+   ```
+
+5. Open <http://localhost:6777> on the same machine and log in as `admin` with that password.
+6. Enter the connection details of qBittorrent, Sonarr and Radarr, for example `http://qbittorrent:8080`.
+7. In Sonarr and Radarr, set the qBittorrent download client to host `media-download-guard` and port `6768`, with your usual qBittorrent username and password.
+
+## Dashboard from another device
+
+Point an HTTPS reverse proxy, such as Nginx Proxy Manager, at `http://media-download-guard:6777`. Any domain works without extra settings, as long as the proxy is on the same Docker network and passes on the original host name, which Nginx Proxy Manager does by default. An SSH tunnel works too. Use HTTPS, because the password is sent with every request.
+
+Do not publish port 6768. Sonarr and Radarr reach the gateway over the Docker network.
+
+## Known limits
+
+- Only `.exe` files and archives are held. Files such as `.msi`, `.bat` and `.scr` are still approved.
+- It checks file names, not contents, so a disguised file is not detected.
+- Torrents added to qBittorrent directly are only logged, not held.
+- Sonarr and Radarr cannot remove torrents or change categories through the gateway.
+- If qBittorrent drops out during a rejection, the held torrent may need to be removed by hand.
 
 ## Local checks
 
-`python3 -m unittest -v`
+```bash
+python3 -m unittest -v
+```

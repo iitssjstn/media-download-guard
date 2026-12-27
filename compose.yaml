@@ -8,8 +8,8 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    environment:
-      GUARD_DASHBOARD_ORIGIN: "${GUARD_DASHBOARD_ORIGIN:-}"
+    ports:
+      - "127.0.0.1:6777:6777"  # Dashboard, reachable from this machine only.
     volumes:
       - media_download_guard_data:/data
 
