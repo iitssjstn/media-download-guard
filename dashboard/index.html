@@ -11,13 +11,14 @@ section,article{border:1px solid #293849;background:#141e29;border-radius:12px;p
 section{margin:1rem 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.75rem}
 label{display:block;font-size:.9rem;margin-top:.7rem}input,button{width:100%;margin-top:.25rem;padding:.6rem;border-radius:7px;border:1px solid #3c5267;background:#0d131b;color:inherit;font:inherit}
 small,.muted{color:#a7bacd}.pill{display:inline-block;background:#21392f;color:#c1f3ce;padding:.2rem .6rem;border-radius:1rem}
-ol{display:flex;flex-wrap:wrap;gap:.45rem 1.6rem;padding-left:1.6rem}fieldset{border:0;padding:0;margin:0;min-width:0}button:disabled{opacity:.65}
+ol{display:flex;flex-wrap:wrap;gap:.45rem 1.6rem;padding-left:1.6rem}fieldset{border:0;padding:0;margin:0;min-width:0}button:disabled{opacity:.65}#logout{width:auto;padding:.4rem .9rem}
 </style>
 <main>
   <header>
     <span class="pill">Download gateway</span>
     <h1>Media Download Guard</h1>
     <p class="muted">A lightweight checkpoint between your requests and qBittorrent.</p>
+    <button type="button" id="logout">Log out</button>
   </header>
   <section aria-labelledby="flow">
     <h2 id="flow">Download flow</h2>
@@ -56,6 +57,11 @@ ol{display:flex;flex-wrap:wrap;gap:.45rem 1.6rem;padding-left:1.6rem}fieldset{bo
 <script>
 const groups = [...document.querySelectorAll('fieldset[data-service]')];
 const status = document.getElementById('setup-status');
+document.getElementById('logout').addEventListener('click', async () => {
+  try {
+    await fetch('/api/account/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  } finally { location.reload(); }
+});
 async function initialize() {
   try {
     const response = await fetch('/api/setup', {cache: 'no-store'});
@@ -85,6 +91,7 @@ for (const group of groups) for (const button of group.querySelectorAll('button[
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(payload), cache: 'no-store'
       });
+      if (response.status === 401) return location.reload();
       const reply = await response.json();
       if (!response.ok || !reply.ok) {
         result.textContent = reply.error || 'Connection failed.';
@@ -103,6 +110,7 @@ let lastLog = '';
 async function refreshLog() {
   try {
     const response = await fetch('/api/log', {cache: 'no-store'});
+    if (response.status === 401) return location.reload();
     if (!response.ok) throw new Error();
     const {status, events} = await response.json();
     if (!Array.isArray(events)) throw new Error();

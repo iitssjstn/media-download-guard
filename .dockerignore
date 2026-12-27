@@ -5,4 +5,5 @@
 !dashboard_server.py
 !dashboard/
 !dashboard/index.html
+!dashboard/login.html
 !Dockerfile

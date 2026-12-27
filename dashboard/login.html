@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Media Download Guard</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui;background:#0d131b;color:#e3edf6}
+*{box-sizing:border-box}main{max-width:420px;margin:auto;padding:12vh 1rem 2rem}
+h1,h2,p{margin:0 0 .65rem}h1{font-size:1.7rem}h2{font-size:1.2rem}
+section{border:1px solid #293849;background:#141e29;border-radius:12px;padding:1.2rem;margin-top:1rem}
+label{display:block;font-size:.9rem;margin-top:.7rem}input,button{width:100%;margin-top:.25rem;padding:.6rem;border-radius:7px;border:1px solid #3c5267;background:#0d131b;color:inherit;font:inherit}
+button{margin-top:1rem;background:#21392f;color:#c1f3ce}button:disabled{opacity:.65}.muted{color:#a7bacd}[hidden]{display:none}
+#message{margin:.8rem 0 0;color:#ffb4a9}#message:empty{display:none}
+</style>
+<main>
+  <h1>Media Download Guard</h1>
+  <section>
+    <h2 id="title">Loading…</h2>
+    <p class="muted" id="intro"></p>
+    <form id="account-form" hidden>
+      <label>Username<input name="username" required maxlength="64" autocomplete="username" autocapitalize="none"></label>
+      <label>Password<input name="password" required maxlength="256" type="password"></label>
+      <label id="repeat" hidden>Repeat password<input name="repeat" maxlength="256" type="password" autocomplete="new-password"></label>
+      <button></button>
+    </form>
+    <p id="message" role="alert"></p>
+  </section>
+</main>
+<script>
+const form = document.getElementById('account-form');
+const title = document.getElementById('title');
+const intro = document.getElementById('intro');
+const message = document.getElementById('message');
+const button = form.querySelector('button');
+let state = '';
+async function initialize() {
+  try {
+    const response = await fetch('/api/account', {cache: 'no-store'});
+    if (!response.ok) throw new Error();
+    const account = await response.json();
+    state = account.state;
+    if (state === 'expired') {
+      title.textContent = 'Setup has expired';
+      intro.textContent = 'For safety, an account can only be created shortly after a start. Restart the container and reload this page.';
+      return;
+    }
+    const setup = state === 'setup';
+    title.textContent = setup ? 'Create your account' : 'Log in';
+    intro.textContent = setup ? 'You do this once. Use a password of at least ' + account.min_password + ' characters.' : '';
+    button.textContent = setup ? 'Create account' : 'Log in';
+    form.password.autocomplete = setup ? 'new-password' : 'current-password';
+    if (setup) form.password.minLength = account.min_password;
+    document.getElementById('repeat').hidden = !setup;
+    form.repeat.required = setup;
+    form.hidden = false;
+    form.username.focus();
+  } catch { title.textContent = 'Dashboard not available'; intro.textContent = 'Reload the page to try again.'; }
+}
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  message.textContent = '';
+  if (state === 'setup' && form.password.value !== form.repeat.value) {
+    message.textContent = 'The passwords are not the same.';
+    return;
+  }
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/account/' + state, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, cache: 'no-store',
+      body: JSON.stringify({username: form.username.value, password: form.password.value})
+    });
+    const reply = await response.json();
+    if (response.ok) return location.reload();
+    message.textContent = reply.error || 'That did not work.';
+  } catch { message.textContent = 'Could not reach the dashboard.'; }
+  button.disabled = false;
+});
+initialize();
+</script>
+</html>

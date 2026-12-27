@@ -35,21 +35,27 @@ A small gateway between Sonarr/Radarr and qBittorrent. It adds each torrent in a
    docker compose up -d
    ```
 
-4. Show the dashboard password:
-
-   ```bash
-   docker compose exec media-download-guard cat /data/admin-token
-   ```
-
-5. Open <http://localhost:6777> on the same machine and log in as `admin` with that password.
-6. Enter the connection details of qBittorrent, Sonarr and Radarr, for example `http://qbittorrent:8080`.
-7. In Sonarr and Radarr, set the qBittorrent download client to host `media-download-guard` and port `6768`, with your usual qBittorrent username and password.
+4. Open <http://localhost:6777> on the same machine, or your own domain (see below), and choose a username and password. For safety this is only possible during the first 15 minutes after a start. Too late? Run `docker compose restart media-download-guard` and reload the page.
+5. Enter the connection details of qBittorrent, Sonarr and Radarr, for example `http://qbittorrent:8080`.
+6. In Sonarr and Radarr, set the qBittorrent download client to host `media-download-guard` and port `6768`, with your usual qBittorrent username and password.
 
 ## Dashboard from another device
 
-Point an HTTPS reverse proxy, such as Nginx Proxy Manager, at `http://media-download-guard:6777`. Any domain works without extra settings, as long as the proxy is on the same Docker network and passes on the original host name, which Nginx Proxy Manager does by default. An SSH tunnel works too. Use HTTPS, because the password is sent with every request.
+Point an HTTPS reverse proxy, such as Nginx Proxy Manager, at `http://media-download-guard:6777`. Any domain works without extra settings, as long as the proxy is on the same Docker network and passes on the original host name, which Nginx Proxy Manager does by default. An SSH tunnel works too. Use HTTPS, so your password is not sent in the clear.
 
 Do not publish port 6768. Sonarr and Radarr reach the gateway over the Docker network.
+
+## Forgot the password
+
+Remove the account and restart. You can then choose a new username and password; your connections are kept.
+
+```bash
+docker compose exec media-download-guard rm /data/account.json
+```
+
+```bash
+docker compose restart media-download-guard
+```
 
 ## Known limits
 
