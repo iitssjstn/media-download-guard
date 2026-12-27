@@ -10,15 +10,8 @@ services:
       - no-new-privileges:true
     environment:
       GUARD_DASHBOARD_ORIGIN: "${GUARD_DASHBOARD_ORIGIN:-}"
-    networks:
-      - media
     volumes:
       - media_download_guard_data:/data
-
-networks:
-  media:
-    external: true
-    name: "${MEDIA_DOCKER_NETWORK:-media}"
 
 volumes:
   media_download_guard_data:
