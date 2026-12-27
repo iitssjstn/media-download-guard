@@ -16,7 +16,7 @@ from threading import Lock, Thread
 
 from dashboard_server import private_write
 from gate import CATEGORIES, LIMIT, PREFIX, append_event, arr_request, blocklist, inspect_held, load_extensions, queue_records, search_spec, stage
-from guard import Client
+from guard import HASH, Client
 
 DATA = Path(os.environ.get("GUARD_DATA_DIR", "./guard-data"))
 READS = {"app/version", "app/webapiVersion", "app/buildInfo", "app/preferences",
@@ -76,6 +76,28 @@ def upstream(server, qb):
     with server.lock:
         server.client, server.qb = client, qb
     return client
+
+
+def delete_torrents(server, client, body):
+    """Forward a delete from Sonarr or Radarr. Returns False if it touches other torrents."""
+    form = urllib.parse.parse_qs(body.decode(), max_num_fields=10)
+    hashes = {value.lower() for value in form.get("hashes", [""])[0].split("|")}
+    delete_files = form.get("deleteFiles", ["false"])[0].lower()
+    # Explicit IDs only: qBittorrent's "all" would remove everything.
+    if len(hashes) > 100 or not all(map(HASH.fullmatch, hashes)) or delete_files not in {"true", "false"}:
+        raise ValueError("Invalid delete request")
+    items = [item for item in client.get("torrents/info", {"hashes": "|".join(sorted(hashes))})
+             if str(item.get("hash", "")).lower() in hashes]
+    if any(item.get("category") not in CATEGORIES for item in items):
+        return False
+    if items:
+        client.request("torrents/delete", data={
+            "hashes": "|".join(item["hash"] for item in items), "deleteFiles": delete_files})
+        tags = {tag.strip() for item in items for tag in str(item.get("tags", "")).split(",")}
+        for marker in tags:
+            if marker.startswith(PREFIX):
+                complete(server, marker)
+    return True
 
 
 def record(server, item, outcome, matches=()):
@@ -227,9 +249,13 @@ class Gateway(BaseHTTPRequestHandler):
                 with self.server.lock:
                     self.server.sessions.pop(token, None)
                 return self.reply(200)
-            if (post and endpoint != "torrents/add") or (not post and endpoint not in READS):
+            if (post and endpoint not in {"torrents/add", "torrents/delete"}) or (not post and endpoint not in READS):
                 return self.reply(403, b"Endpoint not enabled by the guard")
             client = upstream(self.server, qb)
+            if post and endpoint == "torrents/delete":
+                if not delete_torrents(self.server, client, body):
+                    return self.reply(403, b"Only media torrents can be removed through the guard")
+                return self.reply(200)
             if not post:
                 result, kind = qbit_request(client, endpoint, parsed.query)
             else:

@@ -38,10 +38,17 @@ class FakeQbit(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        if url.path.endswith("torrents/info"):
+            wanted = urllib.parse.parse_qs(url.query).get("hashes", [""])[0].split("|")
+            return self.answer(200, json.dumps([t for t in self.server.torrents if t["hash"] in wanted]).encode())
         self.answer(200, b"v5.3.1")
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode("latin-1")
+        if self.path.endswith("torrents/delete"):
+            self.server.deleted.append(urllib.parse.parse_qs(body))
+            return self.answer(204)
         self.answer(*(self.server.login if self.path.endswith("auth/login") else self.server.add))
 
 
@@ -82,6 +89,7 @@ class GatewayHttpTest(HttpCase):
         self.qbit = self.serve(FakeQbit)
         self.qbit.login = (204, b"")
         self.qbit.add = (200, b"Ok.")
+        self.qbit.torrents, self.qbit.deleted = [], []
         self.config = {"url": f"http://127.0.0.1:{self.qbit.server_port}", "username": "u", "password": "p"}
         (self.data / "connections.json").write_text(json.dumps({"qbittorrent": self.config}))
         self.gate = self.serve(gateway.Gateway)
@@ -113,6 +121,32 @@ class GatewayHttpTest(HttpCase):
         self.assertEqual(self.add(200, added), (200, 1))
         self.assertEqual(self.add(202, {**added, "success_count": 0, "pending_count": 1}), (200, 1))
         self.assertEqual(self.add(200, b"Ok."), (200, 1))
+
+    def delete(self, **form):
+        return self.call(self.gate, "/api/v2/torrents/delete", form)[0]
+
+    def test_delete_is_forwarded_for_media_torrents_only(self):
+        movie, held, music = "a" * 40, "b" * 40, "c" * 40
+        marker = "mdg-hold-" + "1" * 32
+        self.qbit.torrents = [{"hash": movie, "category": "radarr", "tags": ""},
+                              {"hash": held, "category": "tv-sonarr", "tags": "x, " + marker},
+                              {"hash": music, "category": "lidarr", "tags": ""}]
+        self.gate.book["jobs"][marker] = {"category": "tv-sonarr", "upstream": self.config["url"]}
+        self.assertEqual(self.delete(hashes=movie), 403)  # Not logged in.
+        self.call(self.gate, "/api/v2/auth/login", {"username": "u", "password": "p"})
+        for form in ({"hashes": "all"}, {"hashes": ""}, {}, {"hashes": movie + "|all"},
+                     {"hashes": movie, "deleteFiles": "maybe"}):
+            self.assertEqual(self.delete(**form), 400, form)
+        self.assertEqual(self.delete(hashes=music), 403)
+        self.assertEqual(self.delete(hashes=movie + "|" + music), 403)
+        self.assertEqual(self.delete(hashes="d" * 40), 200)  # Already gone.
+        self.assertEqual(self.qbit.deleted, [])
+        self.assertEqual(self.delete(hashes=movie.upper(), deleteFiles="true"), 200)
+        self.assertEqual(self.delete(hashes=held), 200)
+        self.assertEqual(self.qbit.deleted, [{"hashes": [movie], "deleteFiles": ["true"]},
+                                             {"hashes": [held], "deleteFiles": ["false"]}])
+        self.assertEqual(self.gate.book["jobs"], {})
+        self.assertEqual(self.call(self.gate, "/api/v2/torrents/start", {"hashes": movie})[0], 403)
 
     def test_refused_torrent_is_not_tracked(self):
         self.assertEqual(self.add(409, b"Conflict"), (502, 0))
