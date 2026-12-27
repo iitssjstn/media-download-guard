@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from collections import deque
 from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
 
@@ -52,6 +52,30 @@ def qbit_request(client, endpoint, query="", data=None, content_type=None):
     if len(payload) > 8 * 1024 * 1024:
         raise ValueError("qBittorrent response exceeds limit")
     return payload, response_type
+
+
+def add_refused(payload):
+    """True only when qBittorrent clearly says nothing was added; when unsure, keep tracking."""
+    text = payload.strip()
+    if text == b"Ok.":
+        return False
+    if text == b"Fails.":
+        return True
+    try:
+        reply = json.loads(text)
+        return reply["success_count"] == 0 and reply["pending_count"] == 0
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def upstream(server, qb):
+    with server.lock:
+        if server.client is not None and server.qb == qb:
+            return server.client
+    client = connect(qb)
+    with server.lock:
+        server.client, server.qb = client, qb
+    return client
 
 
 def record(server, item, outcome, matches=()):
@@ -149,6 +173,8 @@ def work(server):
 
 
 class Gateway(BaseHTTPRequestHandler):
+    timeout = 8  # Also covers clients that connect without sending a request.
+
     def log_message(self, *_):
         pass
 
@@ -164,7 +190,6 @@ class Gateway(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
     def handle_api(self, post):
-        self.connection.settimeout(8)
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.netloc or not parsed.path.startswith("/api/v2/") or self.headers.get("Origin"):
             return self.reply(403)
@@ -183,25 +208,27 @@ class Gateway(BaseHTTPRequestHandler):
                 if not valid:
                     return self.reply(403, b"Fails.")
                 now = time.time()
-                self.server.sessions = {key: expiry for key, expiry in self.server.sessions.items() if expiry > now}
-                if len(self.server.sessions) >= 128:
-                    self.server.sessions.pop(next(iter(self.server.sessions)))
                 token = secrets.token_urlsafe(32)
-                self.server.sessions[token] = now + 3600
+                with self.server.lock:
+                    sessions = {key: expiry for key, expiry in self.server.sessions.items() if expiry > now}
+                    if len(sessions) >= 128:
+                        sessions.pop(next(iter(sessions)))
+                    sessions[token] = now + 3600
+                    self.server.sessions = sessions
                 return self.reply(200, b"Ok.", cookie=f"SID={token}; Path=/; HttpOnly; SameSite=Strict")
             cookies = SimpleCookie(self.headers.get("Cookie", ""))
             token = cookies["SID"].value if "SID" in cookies else ""
-            if self.server.sessions.get(token, 0) <= time.time():
+            with self.server.lock:
+                expiry = self.server.sessions.get(token, 0)
+            if expiry <= time.time():
                 return self.reply(403)
             if post and endpoint == "auth/logout":
-                self.server.sessions.pop(token, None)
+                with self.server.lock:
+                    self.server.sessions.pop(token, None)
                 return self.reply(200)
             if (post and endpoint != "torrents/add") or (not post and endpoint not in READS):
                 return self.reply(403, b"Endpoint not enabled by the guard")
-            if self.server.qb != qb or self.server.client is None:
-                self.server.client = connect(qb)
-                self.server.qb = qb
-            client = self.server.client
+            client = upstream(self.server, qb)
             if not post:
                 result, kind = qbit_request(client, endpoint, parsed.query)
             else:
@@ -211,8 +238,13 @@ class Gateway(BaseHTTPRequestHandler):
                         return self.reply(503, b"Too many held jobs; operator action required")
                     self.server.book["jobs"][marker] = {"category": category, "upstream": client.base}
                     save(self.server)
-                result, kind = qbit_request(client, endpoint, data=staged, content_type=content_type)
-                if result.strip() != b"Ok.":
+                try:
+                    result, kind = qbit_request(client, endpoint, data=staged, content_type=content_type)
+                except urllib.error.HTTPError as error:
+                    if 400 <= error.code < 500:  # Refused, for example 409 for a duplicate.
+                        complete(self.server, marker)
+                    raise
+                if add_refused(result):
                     complete(self.server, marker)
                     return self.reply(502, b"qBittorrent did not accept the staged job")
             self.reply(200, result, kind)
@@ -237,7 +269,7 @@ def main():
     state_file, log_file = DATA / "gateway-state.json", DATA / "gateway-log.json"
     address = os.getenv("GUARD_GATE_BIND", "127.0.0.1")
     port = int(os.getenv("GUARD_GATE_PORT", "6768"))
-    with HTTPServer((address, port), Gateway) as server:
+    with ThreadingHTTPServer((address, port), Gateway) as server:
         server.lock = Lock()
         server.book = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {"jobs": {}, "retry": {}}
         server.log = deque(json.loads(log_file.read_text(encoding="utf-8")) if log_file.exists() else [], maxlen=100)

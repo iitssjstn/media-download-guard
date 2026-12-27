@@ -11,7 +11,7 @@ import secrets
 import tempfile
 import urllib.parse
 import urllib.request
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from guard import Client, HASH, NoRedirect, executable, verdict
@@ -123,6 +123,8 @@ def audit_loop(server):
 
 
 class Dashboard(BaseHTTPRequestHandler):
+    timeout = 8  # Also covers clients that connect without sending a request.
+
     def log_message(self, *_):
         pass
 
@@ -191,7 +193,6 @@ class Dashboard(BaseHTTPRequestHandler):
             return self.reply(403, {"error": "Requests must come from the dashboard"})
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"error": "Use JSON"})
-        self.connection.settimeout(8)
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= MAX_INPUT:
@@ -204,12 +205,13 @@ class Dashboard(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             return self.reply(400, {"error": "Connection test failed. Check URL and credentials."})
         if self.path.endswith("/save"):
-            updated = {**self.server.config, service: config}
             try:
-                private_write(DATA / "connections.json", json.dumps(updated))
+                with self.server.config_lock:
+                    updated = {**self.server.config, service: config}
+                    private_write(DATA / "connections.json", json.dumps(updated))
+                    self.server.config = updated
             except OSError:
                 return self.reply(500, {"error": "Could not save credentials locally"})
-            self.server.config = updated
         self.reply(200, {"ok": True, "saved": self.path.endswith("/save")})
 
 
@@ -220,14 +222,14 @@ def main():
         private_write(token_path, secrets.token_urlsafe(32))
     config_path = DATA / "connections.json"
     address = os.environ.get("GUARD_DASHBOARD_BIND", "127.0.0.1")
-    with HTTPServer((address, PORT), Dashboard) as server:
+    with ThreadingHTTPServer((address, PORT), Dashboard) as server:
         server.token = token_path.read_text(encoding="utf-8").strip()
         server.config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
         print(f"Dashboard listening on port {PORT}; credentials are not logged.", flush=True)
         log_path = DATA / "audit-log.json"
         records = json.loads(log_path.read_text(encoding="utf-8")) if log_path.is_file() else []
         server.audit_log = deque(records, maxlen=100)
-        server.log_lock = Lock()
+        server.log_lock, server.config_lock = Lock(), Lock()
         server.audit_status = "starting"
         Thread(target=audit_loop, args=(server,), daemon=True).start()
         server.serve_forever()

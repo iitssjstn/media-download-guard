@@ -46,7 +46,7 @@ class Client:
             urllib.request.ProxyHandler({}), NoRedirect(),
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
-    def request(self, path, query=None, data=None):
+    def send(self, path, query=None, data=None):
         target = self.base + "/api/v2/" + path
         if query:
             target += "?" + urllib.parse.urlencode(query)
@@ -54,13 +54,18 @@ class Client:
             target, data=None if data is None else urllib.parse.urlencode(data).encode(),
             headers={"Referer": self.base + "/"})
         with self.http.open(req, timeout=8) as response:
-            raw = response.read(MAX_BODY + 1)
+            status, raw = response.status, response.read(MAX_BODY + 1)
         if len(raw) > MAX_BODY:
             raise ValueError("Response exceeds configured limit")
-        return raw
+        return status, raw
+
+    def request(self, path, query=None, data=None):
+        return self.send(path, query, data)[1]
 
     def sign_in(self):
-        if self.request("auth/login", data={"username": self.user, "password": self.password}).strip() != b"Ok.":
+        # qBittorrent 5.2+ answers a successful login with an empty 204, older versions with "Ok.".
+        status, raw = self.send("auth/login", data={"username": self.user, "password": self.password})
+        if status != 204 and raw.strip() != b"Ok.":
             raise ValueError("qBittorrent login failed")
 
     def get(self, path, query=None):

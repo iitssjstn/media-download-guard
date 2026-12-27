@@ -61,7 +61,7 @@ async function initialize() {
     const response = await fetch('/api/setup', {cache: 'no-store'});
     if (!response.ok) throw new Error();
     const settings = await response.json();
-    if (settings.mode !== 'audit' || !Array.isArray(settings.configured)) throw new Error();
+    if (settings.mode !== 'gateway' || !Array.isArray(settings.configured)) throw new Error();
     for (const group of groups) {
       group.disabled = false;
       if (settings.configured.includes(group.dataset.service))
