@@ -47,11 +47,7 @@ A small gateway between Sonarr/Radarr and qBittorrent. It adds each torrent in a
 
 ## Dashboard from another device
 
-The dashboard only accepts `localhost` or an HTTPS address that you configure, so a LAN address such as `http://192.168.1.10:6777` is refused. Use an SSH tunnel, or an HTTPS reverse proxy with its address in `.env`:
-
-```
-GUARD_DASHBOARD_ORIGIN=https://guard.example.com
-```
+Point an HTTPS reverse proxy, such as Nginx Proxy Manager, at `http://media-download-guard:6777`. Any domain works without extra settings, as long as the proxy is on the same Docker network and passes on the original host name, which Nginx Proxy Manager does by default. An SSH tunnel works too. Use HTTPS, because the password is sent with every request.
 
 Do not publish port 6768. Sonarr and Radarr reach the gateway over the Docker network.
 

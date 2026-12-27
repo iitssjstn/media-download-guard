@@ -1,11 +1,10 @@
 import base64
-import os
 import unittest
 from email.message import Message
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
-from dashboard_server import Dashboard, PORT
+from dashboard_server import Dashboard
 
 
 class DashboardProxyTest(unittest.TestCase):
@@ -23,29 +22,25 @@ class DashboardProxyTest(unittest.TestCase):
         handler.reply = Mock()
         return handler
 
-    @patch.dict(os.environ, {"GUARD_DASHBOARD_ORIGIN": "https://guard.example.net"})
-    def test_domain_still_requires_login(self):
-        handler = self.handler("guard.example.net")
-        self.assertFalse(handler.authorized())
-        self.assertEqual(handler.reply.call_args.args[0], 401)
-        self.assertTrue(self.handler("guard.example.net", login=True).authorized())
+    def test_any_domain_works_but_requires_login(self):
+        for host in ("guard.example.net", "localhost:6777", "192.0.2.10:6777"):
+            handler = self.handler(host)
+            self.assertFalse(handler.authorized())
+            self.assertEqual(handler.reply.call_args.args[0], 401)
+            self.assertTrue(self.handler(host, login=True).authorized())
 
-    @patch.dict(os.environ, {"GUARD_DASHBOARD_ORIGIN": "https://guard.example.net"})
-    def test_other_host_rejected_even_with_credentials(self):
-        handler = self.handler("guard.example.net.invalid", login=True)
-        self.assertFalse(handler.authorized())
+    def test_post_only_accepted_from_own_page(self):
+        for origin in (None, "null", "", "https://", "https://other.example.net",
+                       "https://guard.example.net.invalid", "https://guard.example.net:8443"):
+            wrong = self.handler("guard.example.net", origin, login=True)
+            wrong.do_POST()
+            self.assertEqual(wrong.reply.call_args.args[0], 403, origin)
+        for origin in ("https://guard.example.net", "http://guard.example.net"):
+            right = self.handler("guard.example.net", origin, login=True)
+            right.do_POST()
+            self.assertEqual(right.reply.call_args.args[0], 415)
+
+    def test_missing_host_never_counts_as_own_page(self):
+        handler = self.handler("", "https://", login=True)
+        handler.do_POST()
         self.assertEqual(handler.reply.call_args.args[0], 403)
-
-    @patch.dict(os.environ, {"GUARD_DASHBOARD_ORIGIN": "https://guard.example.net"})
-    def test_post_origin_checked_before_processing(self):
-        wrong = self.handler("guard.example.net", "https://other.example.net", login=True)
-        wrong.do_POST()
-        self.assertEqual(wrong.reply.call_args.args[0], 403)
-        right = self.handler("guard.example.net", "https://guard.example.net", login=True)
-        right.do_POST()
-        self.assertEqual(right.reply.call_args.args[0], 415)
-
-    @patch.dict(os.environ, {"GUARD_DASHBOARD_ORIGIN": ""})
-    def test_local_dashboard_remains_available(self):
-        self.assertEqual(self.handler(f"localhost:{PORT}").dashboard_origin(), f"http://localhost:{PORT}")
-        self.assertIsNone(self.handler("guard.example.net").dashboard_origin())

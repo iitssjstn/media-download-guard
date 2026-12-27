@@ -142,19 +142,13 @@ class Dashboard(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def dashboard_origin(self):
+    def same_origin(self):
+        """Browsers resend the saved login, so changes must come from this dashboard's own page."""
         host = self.headers.get("Host", "").lower()
-        origin = os.environ.get("GUARD_DASHBOARD_ORIGIN", "").strip().lower()
-        if origin and origin == f"https://{host}" and host:
-            return origin
-        if host in {f"localhost:{PORT}", f"127.0.0.1:{PORT}"}:
-            return f"http://{host}"
-        return None
+        origin = self.headers.get("Origin", "").lower()
+        return bool(host) and origin in {f"https://{host}", f"http://{host}"}
 
     def authorized(self):
-        if not self.dashboard_origin():
-            self.reply(403, {"error": "Use the configured dashboard URL"})
-            return False
         username_password = ("admin:" + self.server.token).encode()
         expected = b"Basic " + base64.b64encode(username_password)
         provided = self.headers.get("Authorization", "").encode("utf-8")
@@ -189,7 +183,7 @@ class Dashboard(BaseHTTPRequestHandler):
             return
         if self.path not in {"/api/setup/test", "/api/setup/save"}:
             return self.reply(404, {"error": "Not found"})
-        if self.headers.get("Origin") != self.dashboard_origin():
+        if not self.same_origin():
             return self.reply(403, {"error": "Requests must come from the dashboard"})
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"error": "Use JSON"})
