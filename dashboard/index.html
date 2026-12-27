@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Media Download Guard</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui;background:#0d131b;color:#e3edf6}
+*{box-sizing:border-box}main{max-width:980px;margin:auto;padding:2rem 1rem}
+h1,h2,h3,p{margin:0 0 .65rem}h1{font-size:clamp(1.7rem,5vw,2.7rem)}
+section,article{border:1px solid #293849;background:#141e29;border-radius:12px;padding:1rem}
+section{margin:1rem 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.75rem}
+label{display:block;font-size:.9rem;margin-top:.7rem}input,button{width:100%;margin-top:.25rem;padding:.6rem;border-radius:7px;border:1px solid #3c5267;background:#0d131b;color:inherit;font:inherit}
+small,.muted{color:#a7bacd}.pill{display:inline-block;background:#21392f;color:#c1f3ce;padding:.2rem .6rem;border-radius:1rem}
+ol{display:flex;flex-wrap:wrap;gap:.45rem 1.6rem;padding-left:1.6rem}fieldset{border:0;padding:0;margin:0;min-width:0}button:disabled{opacity:.65}
+</style>
+<main>
+  <header>
+    <span class="pill">Audit only · setup preview</span>
+    <h1>Media Download Guard</h1>
+    <p class="muted">A lightweight checkpoint between your requests and qBittorrent.</p>
+  </header>
+  <section aria-labelledby="flow">
+    <h2 id="flow">Download flow</h2>
+    <ol><li>Sonarr or Radarr requests a release</li><li>Guard checks the file list</li><li>Allow or hold the entire release</li></ol>
+    <p class="muted">Planned enforcement: one .exe in the file list rejects the whole release, even if it includes a video.</p>
+  </section>
+  <section aria-labelledby="connections">
+    <h2 id="connections">Connections</h2>
+    <p class="muted">Preview only. Connection tests and credential storage are not connected. Do not enter real credentials.</p>
+    <div class="grid">
+      <article><h3>1. qBittorrent</h3><small>Reads the torrent file list</small><fieldset disabled>
+        <label>Server URL<input type="url" placeholder="http://qbittorrent:8080"></label>
+        <label>Username<input autocomplete="off"></label>
+        <label>Password<input type="password" autocomplete="off"></label>
+        <button type="button">Test connection</button>
+      </fieldset></article>
+      <article><h3>2. Sonarr</h3><small>Series requests</small><fieldset disabled>
+        <label>Server URL<input type="url" placeholder="http://sonarr:8989"></label>
+        <label>API key<input type="password" autocomplete="off"></label>
+        <button type="button">Test connection</button>
+      </fieldset></article>
+      <article><h3>3. Radarr</h3><small>Movie requests</small><fieldset disabled>
+        <label>Server URL<input type="url" placeholder="http://radarr:7878"></label>
+        <label>API key<input type="password" autocomplete="off"></label>
+        <button type="button">Test connection</button>
+      </fieldset></article>
+    </div>
+  </section>
+  <section aria-labelledby="decisions">
+    <h2 id="decisions">Decision log</h2>
+    <p>No live events connected.</p>
+    <p class="muted">Audit results will say “Would block”. “Blocked” is reserved for a confirmed stop.</p>
+  </section>
+</main>
+</html>
