@@ -74,6 +74,12 @@ class GateTests(unittest.TestCase):
             self.assertEqual(server.log[0]["outcome"], "blocked-exe")
             qb.files = [{"name": "fixture.mkv"}]
             gateway.process_tick(server, qb, {})
+            self.assertEqual(qb.calls, [])
+            clean_marker = "mdg-hold-" + "c" * 32
+            item["tags"] = clean_marker
+            item["hash"] = "d" * 40
+            server.book["jobs"][clean_marker] = {"category": "radarr", "upstream": qb.base}
+            gateway.process_tick(server, qb, {})
             self.assertEqual(qb.calls, [("torrents/start", {"hashes": item["hash"]})])
 
 
