@@ -1,0 +1,18 @@
+services:
+  media-download-guard:
+    image: ghcr.io/iitssjstn/media-download-guard:latest
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file: .env
+    environment:
+      GUARD_MODE: audit
+      POLL_SECONDS: "15"
+    networks: [media]
+
+networks:
+  media:
+    external: true
+    name: ${MEDIA_DOCKER_NETWORK:?Set MEDIA_DOCKER_NETWORK in .env}
