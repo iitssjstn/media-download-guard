@@ -1,4 +1,8 @@
 """Local dashboard API. Does not change Sonarr, Radarr, or qBittorrent settings."""
+from collections import deque
+from datetime import datetime, timezone
+from threading import Lock, Thread
+import time
 import base64
 import hmac
 import json
@@ -10,7 +14,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from guard import Client, NoRedirect
+from guard import Client, HASH, NoRedirect, executable, verdict
 
 SERVICES = {"qbittorrent", "sonarr", "radarr"}
 PAGE = Path(__file__).with_name("dashboard") / "index.html"
@@ -64,6 +68,60 @@ def check_connection(service, config):
         raise ValueError("Unexpected service response")
 
 
+def audit_loop(server):
+    seen, previous, client = {}, None, None
+    cutoff = int(time.time()) + 1
+    categories = set(filter(None, (item.strip() for item in os.getenv(
+        "GUARD_CATEGORIES", "radarr,tv-sonarr").split(","))))
+    while True:
+        config = server.config.get("qbittorrent")
+        if config != previous:
+            previous, client = config, None
+            cutoff = int(time.time()) + 1
+            seen.clear()
+        if config is not None:
+            try:
+                if client is None:
+                    client = Client(config["url"], config["username"], config["password"])
+                    client.sign_in()
+                torrents = client.get("torrents/info")
+                if not isinstance(torrents, list):
+                    raise ValueError("Invalid torrent list")
+                live = set()
+                for item in torrents:
+                    key = item.get("hash", "")
+                    added = item.get("added_on")
+                    category = item.get("category")
+                    if (category not in categories or not isinstance(key, str)
+                            or not HASH.fullmatch(key) or not isinstance(added, int) or added < cutoff):
+                        continue
+                    identity = (key.lower(), category, added)
+                    live.add(identity)
+                    if identity in seen:
+                        continue
+                    files = client.get("torrents/files", {"hash": key})
+                    outcome = verdict(files)
+                    if outcome == "awaiting-metadata":
+                        continue
+                    seen[identity] = True
+                    matches = [f["name"][:300] for f in files if executable(f["name"])][:10]
+                    record = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                              "category": category, "name": str(item.get("name", ""))[:300],
+                              "outcome": outcome, "matches": matches}
+                    with server.log_lock:
+                        server.audit_log.appendleft(record)
+                        private_write(DATA / "audit-log.json", json.dumps(list(server.audit_log)))
+                for identity in set(seen) - live:
+                    del seen[identity]
+                server.audit_status = "connected"
+            except (OSError, ValueError, TypeError, AttributeError):
+                server.audit_status = "unavailable"
+                client = None
+        else:
+            server.audit_status = "not configured"
+        time.sleep(15)
+
+
 class Dashboard(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -103,6 +161,10 @@ class Dashboard(BaseHTTPRequestHandler):
             return self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         if self.path == "/api/setup":
             return self.reply(200, {"configured": sorted(self.server.config), "mode": "audit"})
+        if self.path == "/api/log":
+            with self.server.log_lock:
+                return self.reply(200, {"status": self.server.audit_status,
+                                        "events": list(self.server.audit_log)})
         self.reply(404, {"error": "Not found"})
 
     def do_POST(self):
@@ -147,6 +209,12 @@ def main():
         server.token = token_path.read_text(encoding="utf-8").strip()
         server.config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
         print(f"Dashboard listening on port {PORT}; credentials are not logged.", flush=True)
+        log_path = DATA / "audit-log.json"
+        records = json.loads(log_path.read_text(encoding="utf-8")) if log_path.is_file() else []
+        server.audit_log = deque(records, maxlen=100)
+        server.log_lock = Lock()
+        server.audit_status = "starting"
+        Thread(target=audit_loop, args=(server,), daemon=True).start()
         server.serve_forever()
 
 
