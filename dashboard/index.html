@@ -15,14 +15,14 @@ ol{display:flex;flex-wrap:wrap;gap:.45rem 1.6rem;padding-left:1.6rem}fieldset{bo
 </style>
 <main>
   <header>
-    <span class="pill">Audit only</span>
+    <span class="pill">Download gateway</span>
     <h1>Media Download Guard</h1>
     <p class="muted">A lightweight checkpoint between your requests and qBittorrent.</p>
   </header>
   <section aria-labelledby="flow">
     <h2 id="flow">Download flow</h2>
     <ol><li>Sonarr or Radarr requests a release</li><li>Guard checks the file list</li><li>Allow or hold the entire release</li></ol>
-    <p class="muted">Planned enforcement: one .exe in the file list rejects the whole release, even if it includes a video.</p>
+    <p class="muted">A release submitted through the gateway is held if its file list contains an .exe, even alongside a video. Direct qBittorrent submissions are audited, not blocked.</p>
   </section>
   <section aria-labelledby="connections">
     <h2 id="connections">Connections</h2>
@@ -113,7 +113,14 @@ async function refreshLog() {
     const rows = events.map(event => {
       const item = document.createElement('li');
       const heading = document.createElement('strong');
-      heading.textContent = event.outcome === 'would-reject-exe' ? 'Would block (EXE)' : 'Checked';
+      const labels = {
+        'would-reject-exe': 'Would block (audit only)',
+        'blocked-exe': 'Blocked (EXE)',
+        'blocked-archive': 'Blocked (archive)',
+        'approved': 'Approved',
+        'waiting-for-metadata-stop': 'Waiting for verified metadata'
+      };
+      heading.textContent = Object.hasOwn(labels, event.outcome) ? labels[event.outcome] : 'Checked';
       const detail = document.createElement('p');
       detail.textContent = [new Date(event.time).toLocaleString(), event.category, event.name].join(' · ');
       item.append(heading, detail);
