@@ -1,3 +1,8 @@
 *
 !guard.py
+!gate.py
+!gateway.py
+!dashboard_server.py
+!dashboard/
+!dashboard/index.html
 !Dockerfile

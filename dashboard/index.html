@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Media Download Guard</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui;background:#0d131b;color:#e3edf6}
+*{box-sizing:border-box}main{max-width:980px;margin:auto;padding:2rem 1rem}
+h1,h2,h3,p{margin:0 0 .65rem}h1{font-size:clamp(1.7rem,5vw,2.7rem)}
+section,article{border:1px solid #293849;background:#141e29;border-radius:12px;padding:1rem}
+section{margin:1rem 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.75rem}
+label{display:block;font-size:.9rem;margin-top:.7rem}input,button{width:100%;margin-top:.25rem;padding:.6rem;border-radius:7px;border:1px solid #3c5267;background:#0d131b;color:inherit;font:inherit}
+small,.muted{color:#a7bacd}.pill{display:inline-block;background:#21392f;color:#c1f3ce;padding:.2rem .6rem;border-radius:1rem}
+ol{display:flex;flex-wrap:wrap;gap:.45rem 1.6rem;padding-left:1.6rem}fieldset{border:0;padding:0;margin:0;min-width:0}button:disabled{opacity:.65}
+</style>
+<main>
+  <header>
+    <span class="pill">Download gateway</span>
+    <h1>Media Download Guard</h1>
+    <p class="muted">A lightweight checkpoint between your requests and qBittorrent.</p>
+  </header>
+  <section aria-labelledby="flow">
+    <h2 id="flow">Download flow</h2>
+    <ol><li>Sonarr or Radarr requests a release</li><li>Guard checks the file list</li><li>Allow or hold the entire release</li></ol>
+    <p class="muted">A release submitted through the gateway is held if its file list contains an .exe, even alongside a video. Direct qBittorrent submissions are audited, not blocked.</p>
+  </section>
+  <section aria-labelledby="connections">
+    <h2 id="connections">Connections</h2>
+    <p class="muted"><span id="setup-status" role="status">Checking the local setup service…</span></p>
+    <div class="grid">
+      <article><h3>1. qBittorrent</h3><small>Reads the torrent file list</small><fieldset disabled data-service="qbittorrent">
+        <label>Server URL<input type="url" name="url" required placeholder="http://qbittorrent:8080"></label>
+        <label>Username<input name="username" required autocomplete="off"></label>
+        <label>Password<input name="password" required type="password" autocomplete="off"></label>
+        <button type="button" data-action="test">Test connection</button><button type="button" data-action="save">Test and save</button><small role="status" class="result"></small>
+      </fieldset></article>
+      <article><h3>2. Sonarr</h3><small>Series requests</small><fieldset disabled data-service="sonarr">
+        <label>Server URL<input type="url" name="url" required placeholder="http://sonarr:8989"></label>
+        <label>API key<input name="api_key" required type="password" autocomplete="off"></label>
+        <button type="button" data-action="test">Test connection</button><button type="button" data-action="save">Test and save</button><small role="status" class="result"></small>
+      </fieldset></article>
+      <article><h3>3. Radarr</h3><small>Movie requests</small><fieldset disabled data-service="radarr">
+        <label>Server URL<input type="url" name="url" required placeholder="http://radarr:7878"></label>
+        <label>API key<input name="api_key" required type="password" autocomplete="off"></label>
+        <button type="button" data-action="test">Test connection</button><button type="button" data-action="save">Test and save</button><small role="status" class="result"></small>
+      </fieldset></article>
+    </div>
+  </section>
+  <section aria-labelledby="decisions">
+    <h2 id="decisions">Decision log</h2>
+    <p id="log-status" role="status">Checking audit status…</p>
+    <ul id="audit-entries"></ul>
+    <p class="muted">Audit results will say “Would block”. “Blocked” is reserved for a confirmed stop.</p>
+  </section>
+</main>
+<script>
+const groups = [...document.querySelectorAll('fieldset[data-service]')];
+const status = document.getElementById('setup-status');
+async function initialize() {
+  try {
+    const response = await fetch('/api/setup', {cache: 'no-store'});
+    if (!response.ok) throw new Error();
+    const settings = await response.json();
+    if (settings.mode !== 'audit' || !Array.isArray(settings.configured)) throw new Error();
+    for (const group of groups) {
+      group.disabled = false;
+      if (settings.configured.includes(group.dataset.service))
+        group.querySelector('.result').textContent = 'Configured. Enter new credentials only to change them.';
+    }
+    status.textContent = 'Credentials are sent only to this dashboard and saved on this server.';
+  } catch { status.textContent = 'Local setup service not available. Inputs remain locked.'; }
+}
+for (const group of groups) for (const button of group.querySelectorAll('button[data-action]')) {
+  button.addEventListener('click', async () => {
+    const result = group.querySelector('.result');
+    const payload = {service: group.dataset.service};
+    for (const input of group.querySelectorAll('input')) {
+      if (!input.reportValidity()) return;
+      payload[input.name] = input.value;
+    }
+    group.disabled = true;
+    result.textContent = 'Testing…';
+    try {
+      const response = await fetch('/api/setup/' + button.dataset.action, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload), cache: 'no-store'
+      });
+      const reply = await response.json();
+      if (!response.ok || !reply.ok) {
+        result.textContent = reply.error || 'Connection failed.';
+      } else {
+        result.textContent = reply.saved ? 'Connection verified and saved.' : 'Connection verified (not saved).';
+        if (reply.saved) for (const input of group.querySelectorAll('input[type=password]')) input.value = '';
+      }
+    } catch { result.textContent = 'Could not reach the local setup service.'; }
+    finally { group.disabled = false; }
+  });
+}
+initialize();
+const logStatus = document.getElementById('log-status');
+const entries = document.getElementById('audit-entries');
+let lastLog = '';
+async function refreshLog() {
+  try {
+    const response = await fetch('/api/log', {cache: 'no-store'});
+    if (!response.ok) throw new Error();
+    const {status, events} = await response.json();
+    if (!Array.isArray(events)) throw new Error();
+    logStatus.textContent = events.length ? 'qBittorrent: ' + status : 'No decisions yet. qBittorrent: ' + status;
+    const snapshot = JSON.stringify(events);
+    if (snapshot === lastLog) return;
+    lastLog = snapshot;
+    const rows = events.map(event => {
+      const item = document.createElement('li');
+      const heading = document.createElement('strong');
+      const labels = {
+        'would-reject-exe': 'Would block (audit only)',
+        'blocked-exe': 'Blocked (EXE)',
+        'blocked-archive': 'Blocked (archive)',
+        'approved': 'Approved',
+        'waiting-for-metadata-stop': 'Waiting for verified metadata'
+      };
+      heading.textContent = Object.hasOwn(labels, event.outcome) ? labels[event.outcome] : 'Checked';
+      const detail = document.createElement('p');
+      detail.textContent = [new Date(event.time).toLocaleString(), event.category, event.name].join(' · ');
+      item.append(heading, detail);
+      if (event.matches?.length) {
+        const files = document.createElement('small');
+        files.textContent = event.matches.join(', ');
+        item.append(files);
+      }
+      return item;
+    });
+    entries.replaceChildren(...rows);
+  } catch { logStatus.textContent = 'Local audit log not available.'; }
+  finally { setTimeout(refreshLog, 15000); }
+}
+refreshLog();
+</script>
+</html>

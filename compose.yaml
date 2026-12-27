@@ -4,15 +4,14 @@ services:
     restart: unless-stopped
     init: true
     read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    env_file: .env
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
-      GUARD_MODE: audit
-      POLL_SECONDS: "15"
-    networks: [media]
+      GUARD_DASHBOARD_ORIGIN: "${GUARD_DASHBOARD_ORIGIN:-}"
+    volumes:
+      - media_download_guard_data:/data
 
-networks:
-  media:
-    external: true
-    name: ${MEDIA_DOCKER_NETWORK:?Set MEDIA_DOCKER_NETWORK in .env}
+volumes:
+  media_download_guard_data:
