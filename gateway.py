@@ -109,6 +109,10 @@ def process_tick(server, client, config):
             job = jobs.get(marker)
             if not job or job["upstream"] != client.base or job["category"] != item.get("category"):
                 continue
+            if job.get("verdict") in {"blocked-exe", "blocked-archive"}:
+                if item.get("state") == "stoppedDL" and item.get("completed") == 0:
+                    reject(server, client, config, CATEGORIES[job["category"]], item, marker)
+                break
             outcome, matches = inspect_held(client, item)
             if outcome in {"waiting-for-metadata-stop", "awaiting-metadata"}:
                 continue
