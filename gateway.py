@@ -15,7 +15,7 @@ from pathlib import Path
 from threading import Lock, Thread
 
 from dashboard_server import private_write
-from gate import CATEGORIES, LIMIT, PREFIX, append_event, arr_request, blocklist, inspect_held, queue_records, search_spec, stage
+from gate import CATEGORIES, LIMIT, PREFIX, append_event, arr_request, blocklist, inspect_held, load_extensions, queue_records, search_spec, stage
 from guard import Client
 
 DATA = Path(os.environ.get("GUARD_DATA_DIR", "./guard-data"))
@@ -128,16 +128,17 @@ def process_tick(server, client, config):
         jobs = dict(server.book["jobs"])
     if not jobs:
         return
+    extensions = load_extensions(DATA / "rules.json")
     for item in client.get("torrents/info"):
         for marker in (tag.strip() for tag in str(item.get("tags", "")).split(",")):
             job = jobs.get(marker)
             if not job or job["upstream"] != client.base or job["category"] != item.get("category"):
                 continue
-            if job.get("verdict") in {"blocked-exe", "blocked-archive"}:
+            if job.get("verdict") in {"blocked-exe", "blocked-type", "blocked-archive"}:
                 if item.get("state") == "stoppedDL" and item.get("completed") == 0:
                     reject(server, client, config, CATEGORIES[job["category"]], item, marker)
                 break
-            outcome, matches = inspect_held(client, item)
+            outcome, matches = inspect_held(client, item, extensions)
             if outcome in {"waiting-for-metadata-stop", "awaiting-metadata"}:
                 continue
             if outcome == "approved":

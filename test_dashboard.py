@@ -3,6 +3,8 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from collections import deque
+from threading import Lock
 from unittest.mock import patch
 
 import dashboard_server
@@ -102,6 +104,44 @@ class AccountTest(HttpCase):
         self.assertIn(b'id="account-form"', self.send("/", cookie=cookie)[1])
         self.server.sessions["old"] = time.time() - 1
         self.assertEqual(self.send("/api/setup", cookie="mdg_session=old")[0], 401)
+
+    def test_file_types_can_be_changed(self):
+        self.assertEqual(self.send("/api/rules")[0], 401)
+        self.assertEqual(self.send("/api/rules/save", {"blocked_extensions": []})[0], 401)
+        cookie = self.create()
+        self.assertIn("msi", json.loads(self.send("/api/rules", cookie=cookie)[1])["blocked_extensions"])
+        self.assertEqual(self.send("/api/rules/save", {"blocked_extensions": [".ISO", "bat"]}, cookie=cookie)[0], 200)
+        self.assertEqual(json.loads(self.send("/api/rules", cookie=cookie)[1])["blocked_extensions"], ["bat", "iso"])
+        for bad in ({"blocked_extensions": ["a b"]}, {}, []):
+            self.assertEqual(self.send("/api/rules/save", bad, cookie=cookie)[0], 400)
+        self.assertEqual(json.loads(self.send("/api/rules", cookie=cookie)[1])["blocked_extensions"], ["bat", "iso"])
+
+    def test_audit_skips_gateway_torrents(self):
+        now = int(time.time()) + 100
+        def torrent(letter, name, tags=""):
+            return {"hash": letter * 40, "added_on": now, "category": "radarr", "name": name, "tags": tags}
+        files = {"a": "film.mkv", "b": "setup.msi", "c": "film.mkv"}
+
+        class Fake:
+            def __init__(self, *_):
+                pass
+            def sign_in(self):
+                pass
+            def get(self, route, query=None):
+                if route == "torrents/info":
+                    return [torrent("a", "via gateway", "mdg-hold-" + "1" * 32),
+                            torrent("b", "direct msi"), torrent("c", "direct clean")]
+                return [{"name": files[query["hash"][0]]}]
+
+        class Stop(Exception):
+            pass
+        self.server.config = {"qbittorrent": {"url": "http://q", "username": "u", "password": "p"}}
+        self.server.audit_log, self.server.log_lock = deque(maxlen=100), Lock()
+        with patch.object(dashboard_server, "Client", Fake), \
+                patch.object(dashboard_server.time, "sleep", side_effect=Stop), self.assertRaises(Stop):
+            dashboard_server.audit_loop(self.server)
+        self.assertEqual({(entry["name"], entry["outcome"]) for entry in self.server.audit_log},
+                         {("direct msi", "would-reject-type"), ("direct clean", "no-exe-in-file-list")})
 
     def test_cookie_flags(self):
         cookie = self.send("/api/account/setup", ACCOUNT)[2]

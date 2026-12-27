@@ -15,6 +15,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from gate import DEFAULT_EXTENSIONS, PREFIX, blocked_type, clean_extensions, load_extensions
 from guard import Client, HASH, NoRedirect, executable, verdict
 
 SERVICES = {"qbittorrent", "sonarr", "radarr"}
@@ -127,6 +128,7 @@ def audit_loop(server):
                 torrents = client.get("torrents/info")
                 if not isinstance(torrents, list):
                     raise ValueError("Invalid torrent list")
+                extensions = load_extensions(DATA / "rules.json")
                 live = set()
                 for item in torrents:
                     key = item.get("hash", "")
@@ -135,6 +137,8 @@ def audit_loop(server):
                     if (category not in categories or not isinstance(key, str)
                             or not HASH.fullmatch(key) or not isinstance(added, int) or added < cutoff):
                         continue
+                    if PREFIX in str(item.get("tags", "")):
+                        continue  # The gateway checks and logs its own torrents.
                     identity = (key.lower(), category, added)
                     live.add(identity)
                     if identity in seen:
@@ -144,7 +148,10 @@ def audit_loop(server):
                     if outcome == "awaiting-metadata":
                         continue
                     seen[identity] = True
-                    matches = [f["name"][:300] for f in files if executable(f["name"])][:10]
+                    matches = [f["name"][:300] for f in files
+                               if executable(f["name"]) or blocked_type(f["name"], extensions)][:10]
+                    if matches and outcome == "no-exe-in-file-list":
+                        outcome = "would-reject-type"
                     record = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                               "category": category, "name": str(item.get("name", ""))[:300],
                               "outcome": outcome, "matches": matches}
@@ -260,6 +267,12 @@ class Dashboard(BaseHTTPRequestHandler):
             return self.reply(401, {"error": "Login required"})
         if self.path == "/api/setup":
             return self.reply(200, {"configured": sorted(self.server.config), "mode": "gateway"})
+        if self.path == "/api/rules":
+            try:
+                extensions = load_extensions(DATA / "rules.json")
+            except (OSError, ValueError):
+                return self.reply(500, {"error": "The saved file types cannot be read"})
+            return self.reply(200, {"blocked_extensions": extensions, "defaults": DEFAULT_EXTENSIONS})
         if self.path == "/api/log":
             with self.server.log_lock:
                 events = list(self.server.audit_log)
@@ -275,7 +288,7 @@ class Dashboard(BaseHTTPRequestHandler):
 
     def do_POST(self):
         account_paths = {"/api/account/setup", "/api/account/login", "/api/account/logout"}
-        if self.path not in account_paths | {"/api/setup/test", "/api/setup/save"}:
+        if self.path not in account_paths | {"/api/setup/test", "/api/setup/save", "/api/rules/save"}:
             return self.reply(404, {"error": "Not found"})
         if not self.same_origin():
             return self.reply(403, {"error": "Requests must come from the dashboard"})
@@ -294,10 +307,18 @@ class Dashboard(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True}, extra={"Set-Cookie": self.cookie("", 0)})
             if self.path in account_paths:
                 username, password = credentials(payload)
+            elif self.path == "/api/rules/save":
+                extensions = clean_extensions(payload.get("blocked_extensions") if isinstance(payload, dict) else None)
             else:
                 service, config = normalized(payload)
         except (OSError, ValueError, TypeError):
             return self.reply(400, {"error": "Invalid details"})
+        if self.path == "/api/rules/save":
+            try:
+                private_write(DATA / "rules.json", json.dumps({"blocked_extensions": extensions}))
+            except OSError:
+                return self.reply(500, {"error": "Could not save the file types"})
+            return self.reply(200, {"ok": True, "blocked_extensions": extensions})
         if self.path == "/api/account/setup":
             return self.create_account(username, password)
         if self.path == "/api/account/login":
